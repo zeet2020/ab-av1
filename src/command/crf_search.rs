@@ -65,6 +65,13 @@ pub struct SearchArgs {
     #[arg(long, group = "min_score")]
     pub min_xpsnr: Option<f32>,
 
+    /// Desired min SSIMULACRA2 score to deliver.
+    ///
+    /// Enables use of SSIMULACRA2 for score analysis instead of VMAF.
+    /// Requires FFVship (GPU accelerated), see <https://codeberg.org/Line-fr/Vship>.
+    #[arg(long, group = "min_score")]
+    pub min_ssimu2: Option<f32>,
+
     /// Maximum desired encoded size percentage of the input size.
     #[arg(long, default_value_t = 80.0)]
     pub max_encoded_percent: f32,
@@ -139,7 +146,10 @@ pub struct SearchArgs {
 
 impl SearchArgs {
     pub fn min_score(&self) -> f32 {
-        self.min_vmaf.or(self.min_xpsnr).unwrap_or(DEFAULT_MIN_VMAF)
+        self.min_vmaf
+            .or(self.min_xpsnr)
+            .or(self.min_ssimu2)
+            .unwrap_or(DEFAULT_MIN_VMAF)
     }
 
     pub fn validate(&self) -> anyhow::Result<()> {
@@ -264,6 +274,7 @@ pub fn run(
         args,
         min_vmaf,
         min_xpsnr,
+        min_ssimu2,
         max_encoded_percent,
         min_crf,
         max_crf,
@@ -287,7 +298,7 @@ pub fn run(
         let min_crf = min_crf.unwrap_or(default_min_crf);
         Error::ensure_other(min_crf < max_crf, "Invalid --min-crf & --max-crf")?;
         // by default use vmaf 95, otherwise use whatever is specified
-        let min_score = min_vmaf.or(min_xpsnr).unwrap_or(DEFAULT_MIN_VMAF);
+        let min_score = min_vmaf.or(min_xpsnr).or(min_ssimu2).unwrap_or(DEFAULT_MIN_VMAF);
         let user_score_tolerance = score_tolerance.or(thorough.then_some(0.05));
 
         // Whether to make the 2nd iteration on the ~20%/~80% crf point instead of the min/max to
@@ -323,6 +334,7 @@ pub fn run(
             score: score.clone(),
             xpsnr: min_xpsnr.is_some(),
             xpsnr_opts: xpsnr,
+            ssimu2: min_ssimu2.is_some(),
         };
 
         let mut crf_attempts = Vec::new();
@@ -510,6 +522,7 @@ fn test_sample() -> Sample {
         enc: sample_encode::Output {
             vmaf_score: Some(95.5),
             xpsnr_score: None,
+            ssimu2_score: None,
             predicted_encode_size: 38889644,
             encode_percent: 41.25,
             predicted_encode_time: Duration::from_secs(1560),

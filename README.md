@@ -33,6 +33,7 @@ ab-av1 crf-search [OPTIONS] -i <INPUT> --preset <PRESET> --min-vmaf <MIN_VMAF>
 
 #### Notable options
 * `--min-xpsnr <MIN_XPSNR>` may be used as an alternative to VMAF.
+* `--min-ssimu2 <MIN_SSIMU2>` may be used as an alternative to VMAF, requires [FFVship](https://codeberg.org/Line-fr/Vship).
 
 ### Command: sample-encode
 Encode short video samples of an input using provided **crf** & **preset**. 
@@ -49,6 +50,7 @@ ab-av1 sample-encode [OPTIONS] -i <INPUT> --crf <CRF> --preset <PRESET>
 
 #### Notable options
 * `--xpsnr` specifies calculation of XPSNR score instead of VMAF.
+* `--ssimu2` specifies calculation of SSIMULACRA2 score instead of VMAF, requires [FFVship](https://codeberg.org/Line-fr/Vship).
 
 ### Command: encode
 Invoke ffmpeg to encode a video or image.
@@ -87,6 +89,53 @@ Works with videos and images.
 ab-av1 xpsnr --reference <REFERENCE> --distorted <DISTORTED>
 ```
 
+### Command: ssimu2
+Full SSIMULACRA2 score calculation, distorted file vs reference file.
+Uses [FFVship](https://codeberg.org/Line-fr/Vship) (GPU accelerated) which must be installed.
+
+```
+ab-av1 ssimu2 --reference <REFERENCE> --distorted <DISTORTED>
+```
+
+## SSIMULACRA2
+[SSIMULACRA2](https://github.com/cloudinary/ssimulacra2) may be used as an alternative to VMAF,
+calculated on the GPU by [FFVship](https://codeberg.org/Line-fr/Vship).
+Scores are roughly 0-100 (can be negative), higher is better. ~70-80 is a typical target.
+
+```sh
+ab-av1 crf-search -i vid.mkv --preset 8 --min-ssimu2 80
+ab-av1 sample-encode -i vid.mkv --preset 8 --crf 30 --ssimu2
+# also calculate VMAF, the search still targets SSIMULACRA2
+ab-av1 crf-search -i vid.mkv --preset 8 --min-ssimu2 80 --and-vmaf
+```
+
+### Installing FFVship
+`FFVship` must be in `$PATH`.
+* Windows: pre-built binaries in the [Vship releases](https://codeberg.org/Line-fr/Vship/releases),
+  add the extracted folder to `PATH`.
+* Arch Linux: [AUR](https://aur.archlinux.org/packages/ffvship).
+* Linux: build from source (requires ffms2 dev package e.g. `libffms2-dev`, and Vulkan headers or CUDA/HIP).
+  ```sh
+  git clone https://codeberg.org/Line-fr/Vship && cd Vship
+  make build BACKEND=Vulkan   # or Cuda / HIP
+  make buildFFVSHIP
+  make install PREFIX=$HOME/.local
+  FFVship --list-gpu
+  ```
+
+### Limitations
+* `--vfilter` & `--reference-vfilter` are not supported (FFVship decodes the files itself),
+  e.g. downscaled encodes cannot be scored. Images are also not supported.
+* Frames are compared by index, not timestamp, so dropped/duplicated frames misalign the comparison.
+  A distorted resolution that differs from the reference is resized by FFVship.
+* The score is the arithmetic mean of frame scores, no percentile pooling.
+* Identical inputs may score slightly under 100 (e.g. ~99.6 with the Vulkan backend),
+  so very high targets may be unreachable.
+* GPU selection & FFVship thread options are not exposed, FFVship defaults are used.
+* FFVship gpu initialisation failures ("failed to create logical device") are retried up to 3 times.
+* With `--and-vmaf` the crf-search result line shows only SSIMULACRA2, VMAF is in the logs (`-v`)
+  & json output.
+
 ## JSON output
 See `--stdout-format json` [docs](./stdout-format-json.md).
 
@@ -115,6 +164,8 @@ cargo install --git https://github.com/alexheretic/ab-av1
 **ffmpeg** that isn't too old with libsvtav1, libvmaf, libopus enabled. 
 
 `ffmpeg` should be in `$PATH`.
+
+Optional: **FFVship** in `$PATH` for SSIMULACRA2 scoring, see [SSIMULACRA2](#ssimulacra2).
 
 ## Debug
 Enable debug logs by setting env var `RUST_LOG=ab_av1=debug`. This includes all ffmpeg calls.

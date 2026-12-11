@@ -1,3 +1,11 @@
+# Unreleased
+* Add SSIMULACRA2 support as a VMAF alternative, using [FFVship](https://codeberg.org/Line-fr/Vship)
+  (GPU accelerated) which must be installed.
+  - Add sample-encode `--ssimu2` arg which toggles use of SSIMULACRA2 instead of VMAF.
+  - Add crf-search, auto-encode `--min-ssimu2` arg _(alternative to `--min-vmaf`)_.
+  - Add `ssimu2` command for measuring SSIMULACRA2 score.
+* Fix crf-search, auto-encode `--min-xpsnr --and-vmaf` searching using the VMAF score instead of XPSNR.
+
 # v0.12.0
 * Use vmaf v1.0.16 models by default.
   Fallbacks to retrying with previous v0 model defaults if the newer models are not supported.

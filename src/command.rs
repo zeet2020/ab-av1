@@ -4,6 +4,7 @@ pub mod crf_search;
 pub mod encode;
 pub mod print_completions;
 pub mod sample_encode;
+pub mod ssimu2;
 pub mod vmaf;
 pub mod xpsnr;
 
@@ -12,6 +13,7 @@ pub use crf_search::crf_search;
 pub use encode::encode;
 pub use print_completions::print_completions;
 pub use sample_encode::sample_encode;
+pub use ssimu2::ssimu2;
 pub use vmaf::vmaf;
 pub use xpsnr::xpsnr;
 

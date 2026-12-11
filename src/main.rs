@@ -6,6 +6,7 @@ mod float;
 mod log;
 mod process;
 mod sample;
+mod ssimu2;
 mod temporary;
 mod time;
 mod vmaf;
@@ -24,6 +25,7 @@ enum Command {
     SampleEncode(command::sample_encode::Args),
     Vmaf(command::vmaf::Args),
     Xpsnr(command::xpsnr::Args),
+    Ssimu2(command::ssimu2::Args),
     Encode(command::encode::Args),
     CrfSearch(command::crf_search::Args),
     AutoEncode(command::auto_encode::Args),
@@ -51,6 +53,7 @@ async fn main() {
         Command::SampleEncode(args) => command::sample_encode(args).boxed_local(),
         Command::Vmaf(args) => command::vmaf(args).boxed_local(),
         Command::Xpsnr(args) => command::xpsnr(args).boxed_local(),
+        Command::Ssimu2(args) => command::ssimu2(args).boxed_local(),
         Command::Encode(args) => command::encode(args).boxed_local(),
         Command::CrfSearch(args) => command::crf_search(args).boxed_local(),
         Command::AutoEncode(args) => command::auto_encode(args).boxed_local(),

@@ -21,6 +21,7 @@ Field | Description | Type/Units
 `predicted_encode_size` | Predicted output encode size in bytes | uint
 `vmaf` | Mean sample VMAF score (present when requested (default)) | float
 `xpsnr` | Mean sample XPSNR score (present when requested) | float
+`ssimu2` | Mean sample SSIMULACRA2 score (present when requested) | float
 
 ### Example
 ```json
@@ -44,6 +45,7 @@ Field | Description | Type/Units
 `predicted_encode_size` | Predicted output encode size in bytes | uint
 `vmaf` | Mean sample VMAF score (present when requested (default)) | float
 `xpsnr` | Mean sample XPSNR score (present when requested) | float
+`ssimu2` | Mean sample SSIMULACRA2 score (present when requested) | float
 
 ### Example
 ```json

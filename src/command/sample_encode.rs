@@ -10,7 +10,9 @@ use crate::{
     ffprobe::{self, Ffprobe},
     log::ProgressLogger,
     process::FfmpegOut,
-    sample, temporary,
+    sample,
+    ssimu2::{self, Ssimu2Out},
+    temporary,
     vmaf::{self, VmafOut},
     xpsnr::{self, XpsnrOut},
 };
@@ -79,6 +81,11 @@ pub struct Args {
     /// Calculate a XPSNR score instead of VMAF.
     #[arg(long)]
     pub xpsnr: bool,
+
+    /// Calculate a SSIMULACRA2 score instead of VMAF.
+    /// Requires FFVship (GPU accelerated), see <https://codeberg.org/Line-fr/Vship>.
+    #[arg(long, conflicts_with = "xpsnr")]
+    pub ssimu2: bool,
 }
 
 pub async fn sample_encode(mut args: Args) -> anyhow::Result<()> {
@@ -152,6 +159,7 @@ pub fn run(
         score,
         xpsnr,
         xpsnr_opts,
+        ssimu2,
     }: Args,
     input_probe: Arc<Ffprobe>,
 ) -> impl Stream<Item = anyhow::Result<Update>> {
@@ -160,6 +168,14 @@ pub fn run(
         let input_pix_fmt = input_probe.pixel_format();
         let input_is_image = input_probe.is_image;
         let input_len = fs::metadata(&*input).await?.len();
+        if ssimu2 && (input_is_image || score.reference_vfilter.is_some() || args.vfilter.is_some()) {
+            // FFVship decodes inputs itself, so ffmpeg filters cannot be applied
+            Err(anyhow::anyhow!("--ssimu2 does not support images, --vfilter or --reference-vfilter"))?;
+        }
+        if ssimu2 {
+            // check before encoding samples
+            ssimu2::ensure_installed().await?;
+        }
         let sample_out_ext = sample_args.extension.as_deref().unwrap_or("mkv");
         let mut enc_args = args.to_ffmpeg_args(crf, &input_probe, sample_out_ext)?;
         // ignore user -fps_mode for sample encoding, as we always use passthrough
@@ -249,7 +265,7 @@ pub fn run(
                 full_pass,
                 &enc_args,
                 // Note: `1`: Invalidates older caches for hfr model selection
-                (&score, &vmaf, &xpsnr, 1u8),
+                (&score, &vmaf, &xpsnr, &ssimu2, 1u8),
             )
             .await
             {
@@ -293,6 +309,7 @@ pub fn run(
                     let mut result = EncodeResult {
                         vmaf_score: None,
                         xpsnr_score: None,
+                        ssimu2_score: None,
                         sample_size,
                         encoded_size,
                         encode_time,
@@ -304,7 +321,8 @@ pub fn run(
                         from_cache: false,
                     };
 
-                    let do_vmaf = vmaf.and_vmaf.unwrap_or(!xpsnr);
+                    let do_vmaf = vmaf.and_vmaf.unwrap_or(!xpsnr && !ssimu2);
+                    let alt_score = xpsnr || ssimu2;
                     if xpsnr {
                         yield Update::Status(Status {
                             work: Work::Score(ScoreKind::Xpsnr),
@@ -354,8 +372,46 @@ pub fn run(
                             }
                         }
                     }
+                    if ssimu2 {
+                        yield Update::Status(Status {
+                            work: Work::Score(ScoreKind::Ssimu2),
+                            fps: 0.0,
+                            progress: (sample_idx as f32 + 0.5) / samples as f32,
+                            full_pass,
+                            sample: sample_n,
+                            samples,
+                        });
+                        let ssimu2_out = ssimu2::run(&sample, &encoded_sample)?;
+                        let mut ssimu2_out = pin!(ssimu2_out);
+                        let start = Instant::now();
+                        let mut logger = ProgressLogger::new("ab_av1::ssimu2", start);
+                        while let Some(next) = ssimu2_out.next().await {
+                            match next {
+                                Ssimu2Out::Done(s) => result.ssimu2_score = Some(s),
+                                Ssimu2Out::Progress { frame, frames } => {
+                                    let done = frame as f32 / frames.max(1) as f32;
+                                    let fps = (frame as f32 / start.elapsed().as_secs_f32().max(1e-3)).round();
+                                    // when also doing vmaf this is the first half of the scoring progress
+                                    let done_progress = match do_vmaf {
+                                        false => done * 0.5,
+                                        true => done * 0.25,
+                                    };
+                                    yield Update::Status(Status {
+                                        work: Work::Score(ScoreKind::Ssimu2),
+                                        fps,
+                                        progress: (sample_idx as f32 + 0.5 + done_progress) / samples as f32,
+                                        full_pass,
+                                        sample: sample_n,
+                                        samples,
+                                    });
+                                    logger.update(sample_duration, sample_duration.mul_f32(done), fps);
+                                }
+                                Ssimu2Out::Err(e) => Err(e)?,
+                            }
+                        }
+                    }
                     if do_vmaf {
-                        let init_progress = match xpsnr {
+                        let init_progress = match alt_score {
                             false => (sample_idx as f32 + 0.5) / samples as f32,
                             true => (sample_idx as f32 + 0.75) / samples as f32,
                         };
@@ -375,7 +431,7 @@ pub fn run(
                         );
 
                         let progress_update = |time: Duration, fps| {
-                            let progress = match xpsnr {
+                            let progress = match alt_score {
                                 false => (sample_duration_us +
                                     time.as_micros_u64() +
                                     sample_idx * sample_duration_us * 2) as f32
@@ -479,6 +535,7 @@ pub fn run(
         let output = Output {
             vmaf_score: results.mean_vmaf_score(),
             xpsnr_score: results.mean_xpsnr_score(),
+            ssimu2_score: results.mean_ssimu2_score(),
             // Using file size * encode_percent can over-estimate. However, if it ends up less
             // than the duration estimation it may turn out to be more accurate.
             predicted_encode_size: results
@@ -489,12 +546,15 @@ pub fn run(
             from_cache: results.iter().all(|r| r.from_cache),
         };
         info!(
-            "crf {crf}{}{} predicted video stream size {} ({:.0}%) taking {}{}",
+            "crf {crf}{}{}{} predicted video stream size {} ({:.0}%) taking {}{}",
             output.vmaf_score
                 .map(|s| format!(" VMAF {s:.2}"))
                 .unwrap_or_default(),
             output.xpsnr_score
                 .map(|s| format!(" XPSNR {s:.2}"))
+                .unwrap_or_default(),
+            output.ssimu2_score
+                .map(|s| format!(" SSIMU2 {s:.2}"))
                 .unwrap_or_default(),
             HumanBytes(output.predicted_encode_size),
             output.encode_percent,
@@ -542,6 +602,7 @@ pub struct EncodeResult {
     pub encoded_size: u64,
     pub vmaf_score: Option<f32>,
     pub xpsnr_score: Option<f32>,
+    pub ssimu2_score: Option<f32>,
     pub encode_time: Duration,
     /// Duration of the sample.
     ///
@@ -558,12 +619,13 @@ impl EncodeResult {
             encoded_size,
             vmaf_score,
             xpsnr_score,
+            ssimu2_score,
             from_cache,
             ..
         } = self;
         bar.println(
             style!(
-                "- {}Sample {sample_n} ({:.0}%){}{}{}",
+                "- {}Sample {sample_n} ({:.0}%){}{}{}{}",
                 crf.map(|crf| format!("crf {crf}: ")).unwrap_or_default(),
                 100.0 * *encoded_size as f32 / *sample_size as f32,
                 vmaf_score
@@ -571,6 +633,9 @@ impl EncodeResult {
                     .unwrap_or_default(),
                 xpsnr_score
                     .map(|s| format!(" XPSNR {s:.2}"))
+                    .unwrap_or_default(),
+                ssimu2_score
+                    .map(|s| format!(" SSIMU2 {s:.2}"))
                     .unwrap_or_default(),
                 if *from_cache { " (cache)" } else { "" },
             )
@@ -585,16 +650,20 @@ impl EncodeResult {
             encoded_size,
             vmaf_score,
             xpsnr_score,
+            ssimu2_score,
             from_cache,
             ..
         } = self;
         info!(
-            "sample {sample_n}/{samples} crf {crf}{}{} ({:.0}%){}",
+            "sample {sample_n}/{samples} crf {crf}{}{}{} ({:.0}%){}",
             vmaf_score
                 .map(|s| format!(" VMAF {s:.2}"))
                 .unwrap_or_default(),
             xpsnr_score
                 .map(|s| format!(" XPSNR {s:.2}"))
+                .unwrap_or_default(),
+            ssimu2_score
+                .map(|s| format!(" SSIMU2 {s:.2}"))
                 .unwrap_or_default(),
             100.0 * *encoded_size as f32 / *sample_size as f32,
             if *from_cache { " (cache)" } else { "" }
@@ -606,6 +675,7 @@ impl EncodeResult {
 pub enum ScoreKind {
     Vmaf,
     Xpsnr,
+    Ssimu2,
 }
 
 impl ScoreKind {
@@ -614,6 +684,7 @@ impl ScoreKind {
         match self {
             Self::Vmaf => "vmaf",
             Self::Xpsnr => "xpsnr",
+            Self::Ssimu2 => "ssimu2",
         }
     }
 
@@ -622,6 +693,7 @@ impl ScoreKind {
         match self {
             Self::Vmaf => "VMAF",
             Self::Xpsnr => "XPSNR",
+            Self::Ssimu2 => "SSIMU2",
         }
     }
 }
@@ -638,6 +710,8 @@ trait EncodeResults {
     fn mean_vmaf_score(&self) -> Option<f32>;
 
     fn mean_xpsnr_score(&self) -> Option<f32>;
+
+    fn mean_ssimu2_score(&self) -> Option<f32>;
 
     /// Return estimated encoded **video stream** size by multiplying sample size by duration.
     fn estimate_encode_size_by_duration(
@@ -667,6 +741,12 @@ impl EncodeResults for Vec<EncodeResult> {
 
     fn mean_xpsnr_score(&self) -> Option<f32> {
         let mut scores = self.iter().filter_map(|r| r.xpsnr_score).peekable();
+        scores.peek()?;
+        Some(scores.sum::<f32>() / self.len() as f32)
+    }
+
+    fn mean_ssimu2_score(&self) -> Option<f32> {
+        let mut scores = self.iter().filter_map(|r| r.ssimu2_score).peekable();
         scores.peek()?;
         Some(scores.sum::<f32>() / self.len() as f32)
     }
@@ -744,6 +824,7 @@ impl StdoutFormat {
                 let Output {
                     vmaf_score,
                     xpsnr_score,
+                    ssimu2_score,
                     predicted_encode_size,
                     encode_percent,
                     predicted_encode_time,
@@ -760,6 +841,10 @@ impl StdoutFormat {
                 let xpsnr_fmt = match *xpsnr_score {
                     None => format_args!(""),
                     Some(s) => format_args!("XPSNR {} ", style(s).bold()),
+                };
+                let ssimu2_fmt = match *ssimu2_score {
+                    None => format_args!(""),
+                    Some(s) => format_args!("SSIMU2 {} ", style(s).bold()),
                 };
                 let percent = encode_percent.round();
                 let size = match *predicted_encode_size {
@@ -778,7 +863,7 @@ impl StdoutFormat {
                     false => "video stream",
                 };
                 println!(
-                    "{vmaf_fmt}{xpsnr_fmt}predicted {enc_description} size {size} ({percent}) taking {time}"
+                    "{vmaf_fmt}{xpsnr_fmt}{ssimu2_fmt}predicted {enc_description} size {size} ({percent}) taking {time}"
                 );
             }
             Self::Json => println!("{}", output.sample_encode_done_json(crf)),
@@ -793,6 +878,8 @@ pub struct Output {
     pub vmaf_score: Option<f32>,
     /// Sample mean XPSNR score.
     pub xpsnr_score: Option<f32>,
+    /// Sample mean SSIMULACRA2 score.
+    pub ssimu2_score: Option<f32>,
     /// Estimated full encoded **video stream** size.
     ///
     /// Encoded sample size multiplied by duration.
@@ -808,16 +895,23 @@ pub struct Output {
 }
 
 impl Output {
-    /// Extract vmaf or xpsnr score. Use when it is expected to have only 1 of these.
+    /// Extract the primary score: xpsnr or ssimu2 if calculated, otherwise vmaf.
+    ///
+    /// vmaf is only calculated alongside xpsnr or ssimu2 with `--and-vmaf`,
+    /// in which case it is secondary.
     pub fn single_score(&self) -> f32 {
-        self.vmaf_score.or(self.xpsnr_score).unwrap_or_default()
+        self.xpsnr_score
+            .or(self.ssimu2_score)
+            .or(self.vmaf_score)
+            .unwrap_or_default()
     }
 
-    /// Extract vmaf or xpsnr kind. Use when it is expected to have only 1 of these.
+    /// Extract the primary score kind, see [`Self::single_score`].
     pub fn single_score_kind(&self) -> ScoreKind {
-        match self.vmaf_score {
-            Some(_) => ScoreKind::Vmaf,
-            _ => ScoreKind::Xpsnr,
+        match (self.xpsnr_score, self.ssimu2_score) {
+            (Some(_), _) => ScoreKind::Xpsnr,
+            (_, Some(_)) => ScoreKind::Ssimu2,
+            _ => ScoreKind::Vmaf,
         }
     }
 
@@ -837,6 +931,9 @@ impl Output {
         if let Some(score) = self.xpsnr_score {
             json["xpsnr"] = score.into();
         }
+        if let Some(score) = self.ssimu2_score {
+            json["ssimu2"] = score.into();
+        }
         json
     }
 }
@@ -846,6 +943,7 @@ fn sample_encode_done_json_message() {
     let mut output = Output {
         vmaf_score: Some(95.5),
         xpsnr_score: None,
+        ssimu2_score: None,
         predicted_encode_size: 38889644,
         encode_percent: 41.25,
         predicted_encode_time: Duration::from_secs(1560),
@@ -865,9 +963,28 @@ fn sample_encode_done_json_message() {
     );
 
     output.vmaf_score = Some(95.5);
+    // with --and-vmaf, xpsnr is the primary score
+    assert_eq!(output.single_score_kind(), ScoreKind::Xpsnr);
+    assert_eq!(output.single_score(), 41.5);
     assert_eq!(
         output.sample_encode_done_json(28.25).to_string(),
         r#"{"crf":28.25,"from_cache":true,"predicted_encode_percent":41.25,"predicted_encode_seconds":1560.0,"predicted_encode_size":38889644,"type":"sample-encode-done","vmaf":95.5,"xpsnr":41.5}"#
+    );
+
+    output.vmaf_score = None;
+    output.xpsnr_score = None;
+    output.ssimu2_score = Some(82.5);
+    assert_eq!(output.single_score_kind(), ScoreKind::Ssimu2);
+    output.vmaf_score = Some(95.5);
+    assert_eq!(
+        output.single_score(),
+        82.5,
+        "ssimu2 primary with --and-vmaf"
+    );
+    output.vmaf_score = None;
+    assert_eq!(
+        output.sample_encode_done_json(28.25).to_string(),
+        r#"{"crf":28.25,"from_cache":true,"predicted_encode_percent":41.25,"predicted_encode_seconds":1560.0,"predicted_encode_size":38889644,"ssimu2":82.5,"type":"sample-encode-done"}"#
     );
 }
 
