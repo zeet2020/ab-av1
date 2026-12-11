@@ -3,7 +3,9 @@ name: Fork sync & build
 # Fork only workflow (named so it never conflicts with upstream files).
 #
 # Merges upstream alexheretic/ab-av1 `main` into `ssimu2` when it merges cleanly & tests pass,
-# then builds Linux & Windows binaries into the rolling `ssimu2-latest` pre-release.
+# then builds Linux & Windows binaries & publishes a dated `autobuild-YYYY-MM-DD-HH-MM` release
+# (no version numbers, like FFmpeg-Builds). The newest is always at
+# https://github.com/<repo>/releases/latest. Only the last 10 builds are kept.
 # On a merge conflict nothing is pushed & the run fails: merge manually.
 #
 # Notes:
@@ -27,7 +29,6 @@ concurrency:
 env:
   GH_TOKEN: ${{ github.token }}
   GH_REPO: ${{ github.repository }}
-  RELEASE: ssimu2-latest
 
 jobs:
   sync:
@@ -35,6 +36,7 @@ jobs:
     outputs:
       build: ${{ steps.merge.outputs.build }}
       sha: ${{ steps.merge.outputs.sha }}
+      upstream: ${{ steps.merge.outputs.upstream }}
     steps:
     - run: rustup update stable
     - uses: actions/checkout@v6
@@ -64,25 +66,15 @@ jobs:
           exit 1
         fi
         echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+        echo "upstream=$(git rev-parse FETCH_HEAD)" >> "$GITHUB_OUTPUT"
     - if: steps.merge.outputs.build == 'true'
       run: cargo test --locked
     - if: steps.merge.outputs.merged == 'true'
       run: git push origin HEAD:ssimu2
 
-  release:
+  linux-bin:
     needs: sync
     if: needs.sync.outputs.build == 'true'
-    runs-on: ubuntu-latest
-    steps:
-    - run: |
-        gh release delete "$RELEASE" --cleanup-tag --yes || true
-        gh release create "$RELEASE" --prerelease \
-          --target "${{ needs.sync.outputs.sha }}" \
-          --title "ab-av1 + SSIMULACRA2 (latest ssimu2 build)" \
-          --notes "Built from ${{ needs.sync.outputs.sha }}. SSIMULACRA2 scoring requires FFVship in PATH, see README."
-
-  linux-bin:
-    needs: [sync, release]
     runs-on: ubuntu-latest
     steps:
     - run: rustup update stable && rustup target add x86_64-unknown-linux-musl
@@ -90,12 +82,15 @@ jobs:
       with:
         ref: ${{ needs.sync.outputs.sha }}
     - run: cargo build --release --locked --target=x86_64-unknown-linux-musl
-    - run: |
-        tar -C target/x86_64-unknown-linux-musl/release -c ab-av1 | zstd -T0 -19 > ab-av1-x86_64-unknown-linux-musl.tar.zst
-        gh release upload "$RELEASE" ab-av1-x86_64-unknown-linux-musl.tar.zst --clobber
+    - run: tar -C target/x86_64-unknown-linux-musl/release -c ab-av1 | zstd -T0 -19 > ab-av1-x86_64-unknown-linux-musl.tar.zst
+    - uses: actions/upload-artifact@v7
+      with:
+        name: linux-bin
+        path: ab-av1-x86_64-unknown-linux-musl.tar.zst
 
   win-bin:
-    needs: [sync, release]
+    needs: sync
+    if: needs.sync.outputs.build == 'true'
     runs-on: windows-latest
     steps:
     - run: rustup update stable
@@ -103,4 +98,34 @@ jobs:
       with:
         ref: ${{ needs.sync.outputs.sha }}
     - run: cargo build --release --locked
-    - run: gh release upload "$env:RELEASE" target/release/ab-av1.exe --clobber
+    - uses: actions/upload-artifact@v7
+      with:
+        name: win-bin
+        path: target/release/ab-av1.exe
+
+  release:
+    needs: [sync, linux-bin, win-bin]
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/download-artifact@v8
+      with:
+        merge-multiple: true
+        path: dist
+    - env:
+        SHA: ${{ needs.sync.outputs.sha }}
+        UPSTREAM: ${{ needs.sync.outputs.upstream }}
+      run: |
+        set -e
+        TAG="autobuild-$(date -u +'%Y-%m-%d-%H-%M')"
+        (cd dist && sha256sum * > checksums.sha256)
+        gh release create "$TAG" --target "$SHA" \
+          --title "Auto-Build $(date -u +'%Y-%m-%d %H:%M') (ab-av1 + SSIMULACRA2)" \
+          --notes "Upstream ab-av1 [\`${UPSTREAM:0:7}\`](https://github.com/alexheretic/ab-av1/commit/$UPSTREAM) + ssimu2 patch, built from [\`${SHA:0:7}\`](https://github.com/$GH_REPO/commit/$SHA).
+
+        SSIMULACRA2 scoring requires FFVship in PATH, see README." \
+          dist/*
+
+        # keep the 10 newest builds
+        gh release list --limit 100 --json tagName -q '.[].tagName' \
+          | grep '^autobuild-' | sort -r | tail -n +11 \
+          | xargs -r -n1 gh release delete --cleanup-tag --yes
