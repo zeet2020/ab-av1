@@ -5,7 +5,7 @@ name: Fork sync & build
 # Merges upstream alexheretic/ab-av1 `main` into `ssimu2` when it merges cleanly & tests pass,
 # then builds Linux & Windows binaries & publishes a dated `autobuild-YYYY-MM-DD-HH-MM` release
 # (no version numbers, like FFmpeg-Builds). The newest is always at
-# https://github.com/<repo>/releases/latest. Only the last 10 builds are kept.
+# https://github.com/<repo>/releases/latest. Only the last 5 builds are kept.
 # On a merge conflict nothing is pushed & the run fails: merge manually.
 #
 # Notes:
@@ -85,6 +85,7 @@ jobs:
     - run: tar -C target/x86_64-unknown-linux-musl/release -c ab-av1 | zstd -T0 -19 > ab-av1-x86_64-unknown-linux-musl.tar.zst
     - uses: actions/upload-artifact@v7
       with:
+        retention-days: 1
         name: linux-bin
         path: ab-av1-x86_64-unknown-linux-musl.tar.zst
 
@@ -100,6 +101,7 @@ jobs:
     - run: cargo build --release --locked
     - uses: actions/upload-artifact@v7
       with:
+        retention-days: 1
         name: win-bin
         path: target/release/ab-av1.exe
 
@@ -125,7 +127,7 @@ jobs:
         SSIMULACRA2 scoring requires FFVship in PATH, see README." \
           dist/*
 
-        # keep the 10 newest builds
+        # keep the 5 newest builds
         gh release list --limit 100 --json tagName -q '.[].tagName' \
-          | grep '^autobuild-' | sort -r | tail -n +11 \
+          | grep '^autobuild-' | sort -r | tail -n +6 \
           | xargs -r -n1 gh release delete --cleanup-tag --yes
