@@ -4,8 +4,6 @@
   - Add sample-encode `--ssimu2` arg which toggles use of SSIMULACRA2 instead of VMAF.
   - Add crf-search, auto-encode `--min-ssimu2` arg _(alternative to `--min-vmaf`)_.
   - Add `ssimu2` command for measuring SSIMULACRA2 score.
-* Add sample-encode, crf-search, auto-encode `--vml` arg to calculate VMAF & SSIMULACRA2 scores
-  using [VideoMetricsLab-cli](https://github.com/4KVCD/VideoMetricsLab) (GPU accelerated) which must be installed.
 * Fix crf-search, auto-encode `--min-xpsnr --and-vmaf` searching using the VMAF score instead of XPSNR.
 
 # v0.12.0

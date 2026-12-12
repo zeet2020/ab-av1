@@ -14,7 +14,6 @@ use crate::{
     ssimu2::{self, Ssimu2Out},
     temporary,
     vmaf::{self, VmafOut},
-    vml::{self, VmlOut},
     xpsnr::{self, XpsnrOut},
 };
 use anyhow::{Context, ensure};
@@ -87,11 +86,6 @@ pub struct Args {
     /// Requires FFVship (GPU accelerated), see <https://codeberg.org/Line-fr/Vship>.
     #[arg(long, conflicts_with = "xpsnr")]
     pub ssimu2: bool,
-
-    /// Calculate VMAF & SSIMULACRA2 scores with VideoMetricsLab-cli (GPU accelerated)
-    /// instead of ffmpeg & FFVship, see <https://github.com/4KVCD/VideoMetricsLab>.
-    #[arg(long, conflicts_with = "xpsnr")]
-    pub vml: bool,
 }
 
 pub async fn sample_encode(mut args: Args) -> anyhow::Result<()> {
@@ -166,7 +160,6 @@ pub fn run(
         xpsnr,
         xpsnr_opts,
         ssimu2,
-        vml,
     }: Args,
     input_probe: Arc<Ffprobe>,
 ) -> impl Stream<Item = anyhow::Result<Update>> {
@@ -179,17 +172,7 @@ pub fn run(
             // FFVship decodes inputs itself, so ffmpeg filters cannot be applied
             Err(anyhow::anyhow!("--ssimu2 does not support images, --vfilter or --reference-vfilter"))?;
         }
-        if vml {
-            if input_is_image || score.reference_vfilter.is_some() || args.vfilter.is_some() {
-                // VideoMetricsLab-cli decodes inputs itself, so ffmpeg filters cannot be applied
-                Err(anyhow::anyhow!("--vml does not support images, --vfilter or --reference-vfilter"))?;
-            }
-            if !vmaf.vmaf_args.iter().all(|a| a.starts_with("model=")) || vmaf.vmaf_fps.is_some() {
-                Err(anyhow::anyhow!("--vml does not support --vmaf args other than model, or --vmaf-fps"))?;
-            }
-            // check before encoding samples
-            vml::ensure_installed().await?;
-        } else if ssimu2 {
+        if ssimu2 {
             // check before encoding samples
             ssimu2::ensure_installed().await?;
         }
@@ -281,9 +264,8 @@ pub fn run(
                 input_len,
                 full_pass,
                 &enc_args,
-                // Note: `1`: Invalidates older caches for hfr model selection.
-                // `2`: --vml scores, kept apart from ffmpeg/FFVship scores.
-                (&score, &vmaf, &xpsnr, &ssimu2, if vml { 2u8 } else { 1u8 }),
+                // Note: `1`: Invalidates older caches for hfr model selection
+                (&score, &vmaf, &xpsnr, &ssimu2, 1u8),
             )
             .await
             {
@@ -341,60 +323,6 @@ pub fn run(
 
                     let do_vmaf = vmaf.and_vmaf.unwrap_or(!xpsnr && !ssimu2);
                     let alt_score = xpsnr || ssimu2;
-                    if vml {
-                        let kind = match ssimu2 {
-                            true => ScoreKind::Ssimu2,
-                            false => ScoreKind::Vmaf,
-                        };
-                        yield Update::Status(Status {
-                            work: Work::Score(kind),
-                            fps: 0.0,
-                            progress: (sample_idx as f32 + 0.5) / samples as f32,
-                            full_pass,
-                            sample: sample_n,
-                            samples,
-                        });
-                        let vmaf_metric = match do_vmaf {
-                            true => {
-                                let (lavfi, _) = vmaf.ffmpeg_lavfi(
-                                    encoded_probe.resolution,
-                                    None,
-                                    None,
-                                    encoded_probe.fps.clone().ok(),
-                                );
-                                Some(vml::VmafMetric::from_libvmaf_lavfi(&lavfi.filter_complex)?)
-                            }
-                            false => None,
-                        };
-                        let vml_out = vml::run(&sample, &encoded_sample, vmaf_metric, ssimu2)?;
-                        let mut vml_out = pin!(vml_out);
-                        let start = Instant::now();
-                        let mut logger = ProgressLogger::new("ab_av1::vml", start);
-                        while let Some(next) = vml_out.next().await {
-                            match next {
-                                VmlOut::Done(scores) => {
-                                    result.vmaf_score = scores.vmaf;
-                                    result.ssimu2_score = scores.ssimu2;
-                                }
-                                VmlOut::Progress { done, total } => {
-                                    let done = done as f32 / total.max(1) as f32;
-                                    let fps = (done * sample_duration.as_secs_f32() * input_fps as f32
-                                        / start.elapsed().as_secs_f32().max(1e-3))
-                                    .round();
-                                    yield Update::Status(Status {
-                                        work: Work::Score(kind),
-                                        fps,
-                                        progress: (sample_idx as f32 + 0.5 + done * 0.5) / samples as f32,
-                                        full_pass,
-                                        sample: sample_n,
-                                        samples,
-                                    });
-                                    logger.update(sample_duration, sample_duration.mul_f32(done), fps);
-                                }
-                                VmlOut::Err(e) => Err(e)?,
-                            }
-                        }
-                    }
                     if xpsnr {
                         yield Update::Status(Status {
                             work: Work::Score(ScoreKind::Xpsnr),
@@ -444,7 +372,7 @@ pub fn run(
                             }
                         }
                     }
-                    if ssimu2 && !vml {
+                    if ssimu2 {
                         yield Update::Status(Status {
                             work: Work::Score(ScoreKind::Ssimu2),
                             fps: 0.0,
@@ -482,7 +410,7 @@ pub fn run(
                             }
                         }
                     }
-                    if do_vmaf && !vml {
+                    if do_vmaf {
                         let init_progress = match alt_score {
                             false => (sample_idx as f32 + 0.5) / samples as f32,
                             true => (sample_idx as f32 + 0.75) / samples as f32,

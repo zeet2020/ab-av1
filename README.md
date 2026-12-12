@@ -123,22 +123,6 @@ ab-av1 crf-search -i vid.mkv --preset 8 --min-ssimu2 80 --and-vmaf
   FFVship --list-gpu
   ```
 
-## VideoMetricsLab
-`--vml` calculates VMAF & SSIMULACRA2 scores with
-[VideoMetricsLab-cli](https://github.com/4KVCD/VideoMetricsLab) instead of ffmpeg & FFVship.
-VMAF is calculated on the GPU with Vulkan, including GPUs without 64-bit float support such as Intel Arc.
-When both scores are wanted (`--ssimu2 --and-vmaf`) each sample is decoded & scored in a single run.
-
-```sh
-ab-av1 crf-search -i vid.mkv --preset 8 --min-vmaf 95 --vml
-ab-av1 crf-search -i vid.mkv --preset 8 --min-ssimu2 80 --and-vmaf --vml
-```
-
-`VideoMetricsLab-cli` must be in `PATH`, it is available for Windows & macOS in the
-[VideoMetricsLab releases](https://github.com/4KVCD/VideoMetricsLab/releases).
-`--vml` does not support XPSNR, images, `--vfilter`, `--reference-vfilter`, `--vmaf-fps` or `--vmaf` args
-other than built-in `model=version=…` models. VMAF is calculated without `--vmaf-scale` upscaling.
-
 ### Limitations
 * `--vfilter` & `--reference-vfilter` are not supported (FFVship decodes the files itself),
   e.g. downscaled encodes cannot be scored. Images are also not supported.

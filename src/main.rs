@@ -10,7 +10,6 @@ mod ssimu2;
 mod temporary;
 mod time;
 mod vmaf;
-mod vml;
 mod xpsnr;
 
 use ::log::LevelFilter;

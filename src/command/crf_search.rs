@@ -72,11 +72,6 @@ pub struct SearchArgs {
     #[arg(long, group = "min_score")]
     pub min_ssimu2: Option<f32>,
 
-    /// Calculate VMAF & SSIMULACRA2 scores with VideoMetricsLab-cli (GPU accelerated)
-    /// instead of ffmpeg & FFVship, see <https://github.com/4KVCD/VideoMetricsLab>.
-    #[arg(long, conflicts_with = "min_xpsnr")]
-    pub vml: bool,
-
     /// Maximum desired encoded size percentage of the input size.
     #[arg(long, default_value_t = 80.0)]
     pub max_encoded_percent: f32,
@@ -280,7 +275,6 @@ pub fn run(
         min_vmaf,
         min_xpsnr,
         min_ssimu2,
-        vml,
         max_encoded_percent,
         min_crf,
         max_crf,
@@ -341,7 +335,6 @@ pub fn run(
             xpsnr: min_xpsnr.is_some(),
             xpsnr_opts: xpsnr,
             ssimu2: min_ssimu2.is_some(),
-            vml,
         };
 
         let mut crf_attempts = Vec::new();
