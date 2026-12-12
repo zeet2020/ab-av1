@@ -137,7 +137,9 @@ ab-av1 vmaf --reference vid.mkv --distorted vid.av1.mkv --crossvmaf
 CrossVMAF neither scales nor converts videos & requires the reference & encode timestamps to match
 exactly, so samples are losslessly encoded at a constant frame rate in the encode's pixel format instead
 of copied. Full passes (when samples would cover most of the input) use the input as is, so need the encode
-to keep the input pixel format (`--pix-format`). `--crossvmaf` does not support images, `--vfilter`, `--reference-vfilter`, `--vmaf` args or `--vmaf-fps`.
+to keep the input pixel format (`--pix-format`). `ab-av1 vmaf --crossvmaf` losslessly converts the reference
+to the distorted pixel format when they differ (a large temporary file for long videos), resolutions must match.
+`--crossvmaf` does not support images, `--vfilter`, `--reference-vfilter`, `--vmaf` args or `--vmaf-fps`.
 
 ### Limitations
 * `--vfilter` & `--reference-vfilter` are not supported (FFVship decodes the files itself),

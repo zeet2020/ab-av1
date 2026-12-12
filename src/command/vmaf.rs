@@ -6,19 +6,22 @@ use crate::{
     crossvmaf::{self, CrossvmafOut},
     ffprobe,
     log::ProgressLogger,
-    process::{CmdError, FfmpegOut},
+    process::{CmdError, CommandExt, FfmpegOut, ensure_success},
+    temporary::{self, TempKind},
     vmaf::{self, VmafOut},
 };
-use anyhow::Context;
+use anyhow::{Context, ensure};
 use clap::Parser;
 use indicatif::{ProgressBar, ProgressStyle};
 use log::warn;
 use std::{
     path::{Path, PathBuf},
     pin::pin,
+    process::Stdio,
     sync::atomic::Ordering,
     time::{Duration, Instant},
 };
+use tokio::process::Command;
 use tokio_stream::StreamExt;
 
 /// Full VMAF score calculation, distorted file vs reference file.
@@ -121,10 +124,26 @@ async fn crossvmaf_score(reference: &Path, distorted: &Path) -> anyhow::Result<(
             .template("{spinner:.cyan.bold} {elapsed_precise:.bold} {msg}")?,
     );
     bar.enable_steady_tick(Duration::from_millis(100));
-    bar.set_message("crossvmaf running");
 
+    // crossvmaf neither scales nor converts, so match the reference to the distorted pixel format
+    let (rprobe, dprobe) = (ffprobe::probe(reference), ffprobe::probe(distorted));
+    ensure!(
+        rprobe.resolution == dprobe.resolution,
+        "--crossvmaf requires matching resolutions, reference {:?} distorted {:?}",
+        rprobe.resolution,
+        dprobe.resolution,
+    );
+    let mut reference = reference.to_path_buf();
+    if let (Some(rfmt), Some(dfmt)) = (rprobe.pixel_format(), dprobe.pixel_format())
+        && rfmt != dfmt
+    {
+        bar.set_message(format!("converting reference {rfmt} -> {dfmt} (lossless)"));
+        reference = lossless_reference(&reference, distorted, dfmt).await?;
+    }
+
+    bar.set_message("crossvmaf running");
     let mut vmaf_score = None;
-    let mut out = pin!(crossvmaf::run(reference, distorted)?);
+    let mut out = pin!(crossvmaf::run(&reference, distorted)?);
     while let Some(next) = out.next().await {
         match next {
             CrossvmafOut::Done(score) => vmaf_score = Some(score),
@@ -135,6 +154,32 @@ async fn crossvmaf_score(reference: &Path, distorted: &Path) -> anyhow::Result<(
 
     println!("{}", vmaf_score.context("no vmaf score")?);
     Ok(())
+}
+
+/// Losslessly convert `reference` to `pix_fmt`, keeping its timestamps.
+async fn lossless_reference(
+    reference: &Path,
+    distorted: &Path,
+    pix_fmt: PixelFormat,
+) -> anyhow::Result<PathBuf> {
+    let dest = distorted.with_extension(format!("crossvmaf-ref.{pix_fmt}.mkv"));
+    temporary::add(&dest, TempKind::NotKeepable);
+    let out = Command::new("ffmpeg")
+        .arg("-y")
+        .arg2("-i", reference)
+        .arg2("-map", "0:v:0")
+        .arg2("-fps_mode", "passthrough")
+        .arg2("-c:v", "libx264")
+        .arg2("-preset", "ultrafast")
+        .arg2("-qp", "0")
+        .arg2("-pix_fmt", pix_fmt.as_str())
+        .arg(&dest)
+        .stdin(Stdio::null())
+        .output()
+        .await
+        .context("ffmpeg lossless reference")?;
+    ensure_success("ffmpeg lossless reference", &out)?;
+    Ok(dest)
 }
 
 async fn do_vmaf_progress(
