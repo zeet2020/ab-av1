@@ -7,6 +7,7 @@
 * Add sample-encode, crf-search, auto-encode, vmaf `--crossvmaf` arg to calculate VMAF using
   [CrossVMAF](https://github.com/MapleMapleCat/CROSSVMAF) (GPU accelerated) which must be installed.
 * Support `--vfilter` & `--reference-vfilter` with `--ssimu2` & `--crossvmaf`, scoring against a lossless filtered reference.
+  The `vmaf --crossvmaf` & `ssimu2` commands prepare it in 60s chunks, have `--temp-dir` & cache scores (`--cache`).
 * Fix crf-search, auto-encode `--min-xpsnr --and-vmaf` searching using the VMAF score instead of XPSNR.
 
 # v0.12.0

@@ -100,6 +100,62 @@ fn open_db() -> sled::Result<sled::Db> {
 #[derive(Debug, Clone, Copy)]
 pub struct Key(blake3::Hash);
 
+/// Return a previous stored whole video score of `distorted` vs `reference` for the same
+/// `scoring`. The videos are identified by path, size & modified time.
+pub async fn cached_score(
+    cache: bool,
+    reference: &Path,
+    distorted: &Path,
+    scoring: impl Hash,
+) -> (Option<f32>, Option<Key>) {
+    if !cache {
+        return (None, None);
+    }
+    let id = |path: &Path| {
+        let meta = std::fs::metadata(path).ok()?;
+        Some((
+            std::fs::canonicalize(path).ok()?,
+            meta.len(),
+            meta.modified().ok()?,
+        ))
+    };
+    let (Some(reference), Some(distorted)) = (id(reference), id(distorted)) else {
+        return (None, None);
+    };
+    let mut hasher = blake3::Hasher::new();
+    ("score", reference, distorted, scoring).hash(&mut BlakeStdHasher(&mut hasher));
+    let key = Key(hasher.finalize());
+
+    let cached = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+        Ok(match open_db()?.get(key.0.to_hex().as_bytes())? {
+            Some(data) => Some(serde_json::from_slice::<f32>(&data)?),
+            None => None,
+        })
+    })
+    .await
+    .context("db.get task failed")
+    .and_then(|r| r);
+    match cached {
+        Ok(score) => (score, Some(key)),
+        Err(err) => {
+            eprintln!("cache error: {err}");
+            (None, None)
+        }
+    }
+}
+
+pub async fn cache_score(key: Key, score: f32) -> anyhow::Result<()> {
+    let data = serde_json::to_vec(&score)?;
+    tokio::task::spawn_blocking(move || {
+        let db = open_db()?;
+        db.insert(key.0.to_hex().as_bytes(), data)?;
+        db.flush()?;
+        anyhow::Ok(())
+    })
+    .await??;
+    Ok(())
+}
+
 fn hash_encode(
     input_info: impl Hash,
     enc_args: &FfmpegEncodeArgs<'_>,

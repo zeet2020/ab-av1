@@ -1,4 +1,4 @@
-mod cache;
+pub mod cache;
 
 use crate::{
     command::{

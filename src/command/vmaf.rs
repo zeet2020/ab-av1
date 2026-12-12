@@ -1,4 +1,5 @@
 use crate::{
+    chunked,
     command::{
         PROGRESS_CHARS,
         args::{self, PixelFormat},
@@ -7,10 +8,9 @@ use crate::{
     ffprobe,
     log::ProgressLogger,
     process::{CmdError, FfmpegOut},
-    sample,
     vmaf::{self, VmafOut},
 };
-use anyhow::{Context, ensure};
+use anyhow::Context;
 use clap::Parser;
 use indicatif::{ProgressBar, ProgressStyle};
 use log::warn;
@@ -48,9 +48,24 @@ pub struct Args {
 
     /// Calculate VMAF with CrossVMAF (GPU accelerated) instead of ffmpeg,
     /// see <https://github.com/MapleMapleCat/CROSSVMAF>.
-    /// Inputs must have matching resolutions, pixel formats & timestamps.
+    /// A reference with a different pixel format or a --reference-vfilter is losslessly prepared
+    /// in 60s chunks, resolutions must match after --reference-vfilter.
     #[arg(long)]
     pub crossvmaf: bool,
+
+    /// Directory to store temporary files in, e.g. lossless chunks when the reference is filtered.
+    /// Defaults to the current working directory.
+    #[arg(long, env = "AB_AV1_TEMP_DIR", value_hint = clap::ValueHint::DirPath)]
+    pub temp_dir: Option<PathBuf>,
+
+    /// Enable score caching (--crossvmaf), identifying the videos by path, size & modified time.
+    #[arg(
+        long,
+        default_value_t = true,
+        env = "AB_AV1_CACHE",
+        action(clap::ArgAction::Set)
+    )]
+    pub cache: bool,
 }
 
 pub async fn vmaf(
@@ -60,10 +75,19 @@ pub async fn vmaf(
         vmaf,
         score,
         crossvmaf,
+        temp_dir,
+        cache,
     }: Args,
 ) -> anyhow::Result<()> {
     if crossvmaf {
-        return crossvmaf_score(&reference, &distorted, score.reference_vfilter.as_deref()).await;
+        return crossvmaf_score(
+            &reference,
+            &distorted,
+            score.reference_vfilter.as_deref(),
+            temp_dir,
+            cache,
+        )
+        .await;
     }
 
     let bar = ProgressBar::new(1).with_style(
@@ -119,6 +143,8 @@ async fn crossvmaf_score(
     reference: &Path,
     distorted: &Path,
     reference_vfilter: Option<&str>,
+    temp_dir: Option<PathBuf>,
+    cache: bool,
 ) -> anyhow::Result<()> {
     crossvmaf::ensure_installed().await?;
     let bar = ProgressBar::new_spinner().with_style(
@@ -126,45 +152,31 @@ async fn crossvmaf_score(
             .template("{spinner:.cyan.bold} {elapsed_precise:.bold} {msg}")?,
     );
     bar.enable_steady_tick(Duration::from_millis(100));
-
-    // crossvmaf neither filters, scales nor converts, so give it a lossless reference
-    // filtered & converted to match the distorted
-    let dprobe = ffprobe::probe(distorted);
-    let dfmt = dprobe.pixel_format();
-    let mut reference = reference.to_path_buf();
-    if reference_vfilter.is_some() || ffprobe::probe(&reference).pixel_format() != dfmt {
-        bar.set_message("preparing lossless reference");
-        reference =
-            sample::lossless_reference(&reference, distorted, reference_vfilter, dfmt).await?;
-    }
-    let rres = ffprobe::probe(&reference).resolution;
-    let res = |r: Option<(u32, u32)>| {
-        r.map(|(w, h)| format!("{w}x{h}"))
-            .unwrap_or("unknown".into())
-    };
-    ensure!(
-        rres == dprobe.resolution,
-        "--crossvmaf requires matching resolutions, reference {} distorted {}, \
-         e.g. use --reference-vfilter scale={}",
-        res(rres),
-        res(dprobe.resolution),
-        dprobe
-            .resolution
-            .map_or("…".into(), |(w, _)| format!("{w}:-2")),
-    );
-
     bar.set_message("crossvmaf running");
-    let mut vmaf_score = None;
-    let mut out = pin!(crossvmaf::run(&reference, distorted)?);
-    while let Some(next) = out.next().await {
-        match next {
-            CrossvmafOut::Done(score) => vmaf_score = Some(score),
-            CrossvmafOut::Err(e) => return Err(e.into()),
-        }
-    }
+
+    // crossvmaf neither filters, scales nor converts
+    let score = chunked::score(
+        "crossvmaf",
+        reference,
+        distorted,
+        reference_vfilter,
+        true,
+        temp_dir,
+        cache,
+        &bar,
+        |reference, distorted| async move {
+            let mut out = pin!(crossvmaf::run(&reference, &distorted)?);
+            match out.next().await {
+                Some(CrossvmafOut::Done(score)) => Ok(score),
+                Some(CrossvmafOut::Err(e)) => Err(e.into()),
+                None => anyhow::bail!("no crossvmaf score"),
+            }
+        },
+    )
+    .await?;
     bar.finish_and_clear();
 
-    println!("{}", vmaf_score.context("no vmaf score")?);
+    println!("{score}");
     Ok(())
 }
 

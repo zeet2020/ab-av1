@@ -138,14 +138,15 @@ CrossVMAF neither scales nor converts videos & requires the reference & encode t
 exactly, so samples are losslessly encoded at a constant frame rate in the encode's pixel format instead
 of copied. `--vfilter`/`--reference-vfilter` (e.g. downscaling 4K to 1080p with `--vfilter scale=1920:-2`)
 are applied to a lossless copy of the reference, so the encode is scored at its own resolution, like ffmpeg VMAF
-with `--vmaf-scale none`. `ab-av1 vmaf --crossvmaf` likewise makes a lossless reference with `--reference-vfilter`
-in the distorted pixel format when needed (a large temporary file for long videos); resolutions must then match.
+with `--vmaf-scale none`. `ab-av1 vmaf --crossvmaf` & `ab-av1 ssimu2` likewise score with `--reference-vfilter`
+(and crossvmaf a differing pixel format) from lossless copies made 60s at a time, so temporary disk use stays at
+a couple of GB (see `--temp-dir`) however long the videos are. Their scores are cached (`--cache false` to disable).
 `--crossvmaf` does not support images, `--vmaf-scale` upscaling, `--vmaf` args or `--vmaf-fps`.
 
 ### Limitations
 * FFVship decodes the files itself, so with `--vfilter`/`--reference-vfilter` (e.g. `--vfilter scale=1920:-2`
   for a 4K to 1080p encode) a lossless copy of the reference is filtered instead. `ab-av1 ssimu2` accepts
-  `--reference-vfilter` for the same. Images are not supported.
+  `--reference-vfilter` for the same, scoring in 60s chunks. Images are not supported.
 * Frames are compared by index, not timestamp, so dropped/duplicated frames misalign the comparison.
   A distorted resolution that differs from the reference is resized by FFVship.
 * The score is the arithmetic mean of frame scores, no percentile pooling.

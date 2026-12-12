@@ -1,9 +1,8 @@
 use crate::{
+    chunked,
     command::PROGRESS_CHARS,
-    ffprobe, sample,
     ssimu2::{self, Ssimu2Out},
 };
-use anyhow::Context;
 use clap::Parser;
 use indicatif::{ProgressBar, ProgressStyle};
 use std::{path::PathBuf, pin::pin, time::Duration};
@@ -27,9 +26,23 @@ pub struct Args {
 
     /// Ffmpeg video filter applied to the reference before analysis, e.g. to match a
     /// downscaled encode: --reference-vfilter scale=1920:-2.
-    /// The reference is losslessly re-encoded to a temporary file with this filter.
+    /// The reference is losslessly prepared with this filter in 60s chunks.
     #[arg(long)]
     pub reference_vfilter: Option<String>,
+
+    /// Directory to store temporary files in, e.g. lossless chunks when the reference is filtered.
+    /// Defaults to the current working directory.
+    #[arg(long, env = "AB_AV1_TEMP_DIR", value_hint = clap::ValueHint::DirPath)]
+    pub temp_dir: Option<PathBuf>,
+
+    /// Enable score caching , identifying the videos by path, size & modified time.
+    #[arg(
+        long,
+        default_value_t = true,
+        env = "AB_AV1_CACHE",
+        action(clap::ArgAction::Set)
+    )]
+    pub cache: bool,
 }
 
 pub async fn ssimu2(
@@ -37,6 +50,8 @@ pub async fn ssimu2(
         reference,
         distorted,
         reference_vfilter,
+        temp_dir,
+        cache,
     }: Args,
 ) -> anyhow::Result<()> {
     let bar = ProgressBar::new(1).with_style(
@@ -48,33 +63,37 @@ pub async fn ssimu2(
     bar.set_message("ssimu2 running, ");
     ssimu2::ensure_installed().await?;
 
-    // FFVship cannot filter, so score against a lossless filtered reference
-    let reference = match reference_vfilter.as_deref() {
-        Some(vf) => {
-            bar.set_message("preparing lossless reference, ");
-            let pix_fmt = ffprobe::probe(&distorted).pixel_format();
-            sample::lossless_reference(&reference, &distorted, Some(vf), pix_fmt).await?
-        }
-        None => reference,
-    };
-
-    let mut ssimu2_out = pin!(ssimu2::run(&reference, &distorted)?);
-    let mut score = None;
-    while let Some(next) = ssimu2_out.next().await {
-        match next {
-            Ssimu2Out::Done(s) => score = Some(s),
-            Ssimu2Out::Progress { frame, frames } => {
-                bar.set_length(frames);
-                bar.set_position(frame);
-                if let Some(fps) = Some(bar.per_sec()).filter(|f| *f > 0.0) {
-                    bar.set_message(format!("ssimu2 {fps:.0} fps, "));
+    // FFVship cannot filter, but resizes the distorted & handles pixel formats itself
+    let score = chunked::score(
+        "ssimu2",
+        &reference,
+        &distorted,
+        reference_vfilter.as_deref(),
+        false,
+        temp_dir,
+        cache,
+        &bar,
+        |reference, distorted| {
+            let bar = bar.clone();
+            async move {
+                let mut out = pin!(ssimu2::run(&reference, &distorted)?);
+                while let Some(next) = out.next().await {
+                    match next {
+                        Ssimu2Out::Done(s) => return Ok(s),
+                        Ssimu2Out::Progress { frame, frames } => {
+                            bar.set_length(frames);
+                            bar.set_position(frame);
+                        }
+                        Ssimu2Out::Err(e) => return Err(e.into()),
+                    }
                 }
+                anyhow::bail!("no ssimu2 score")
             }
-            Ssimu2Out::Err(e) => return Err(e.into()),
-        }
-    }
+        },
+    )
+    .await?;
     bar.finish();
 
-    println!("{}", score.context("no ssimu2 score")?);
+    println!("{score}");
     Ok(())
 }

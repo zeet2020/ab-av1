@@ -1,3 +1,4 @@
+mod chunked;
 mod command;
 mod console_ext;
 mod crossvmaf;
