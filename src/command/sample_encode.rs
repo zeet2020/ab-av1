@@ -197,13 +197,6 @@ pub fn run(
             if !vmaf.vmaf_args.is_empty() || vmaf.vmaf_fps.is_some() {
                 Err(anyhow::anyhow!("--crossvmaf does not support --vmaf args or --vmaf-fps"))?;
             }
-            if let (Some(enc), Some(input)) = (enc_args.pix_fmt, input_pix_fmt)
-                && enc != input
-            {
-                Err(anyhow::anyhow!(
-                    "--crossvmaf requires the encode to keep the input pixel format, use --pix-format {input}"
-                ))?;
-            }
             // check before encoding samples
             crossvmaf::ensure_installed().await?;
         }
@@ -235,6 +228,22 @@ pub fn run(
         };
         let sample_duration_us = sample_duration.as_micros_u64();
 
+        // crossvmaf does not convert pixel formats, samples are converted but full passes use the input
+        if crossvmaf
+            && full_pass
+            && let (Some(enc), Some(input)) = (enc_args.pix_fmt, input_pix_fmt)
+            && enc != input
+        {
+            Err(anyhow::anyhow!(
+                "--crossvmaf full passes require the encode to keep the input pixel format, use --pix-format {input}"
+            ))?;
+        }
+        // lossless constant frame rate samples in the encode's pixel format
+        let lossless = crossvmaf.then_some(sample::Lossless {
+            fps: input_fps,
+            pix_fmt: enc_args.pix_fmt,
+        });
+
         // Start creating copy samples async, this is IO bound & not cpu intensive
         let (tx, mut sample_tasks) = tokio::sync::mpsc::unbounded_channel();
         let sample_temp = temp_dir.clone();
@@ -252,7 +261,7 @@ pub fn run(
                         sample_duration,
                         duration,
                         input_fps,
-                        crossvmaf,
+                        lossless,
                         sample_temp.clone(),
                     )
                     .await;
@@ -621,7 +630,7 @@ async fn sample(
     sample_duration: Duration,
     duration: Duration,
     fps: f64,
-    lossless_cfr: bool,
+    lossless: Option<sample::Lossless>,
     temp_dir: Option<PathBuf>,
 ) -> anyhow::Result<(Arc<PathBuf>, u64)> {
     let sample_n = sample_idx + 1;
@@ -650,19 +659,19 @@ async fn sample(
         "ffmpeg copy failed: encoded sample too small"
     );
     // encode & score the lossless sample, but keep the copy's size for predictions
-    let sample = match lossless_cfr {
-        true => {
+    let sample = match lossless {
+        Some(lossless) => {
             sample::copy(
                 &input,
                 sample_start,
                 floor_to_sec,
                 sample_frames,
-                Some(fps),
+                Some(lossless),
                 temp_dir,
             )
             .await?
         }
-        false => sample,
+        None => sample,
     };
     Ok((sample.into(), sample_size))
 }

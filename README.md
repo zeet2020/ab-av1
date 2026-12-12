@@ -129,14 +129,15 @@ instead of ffmpeg, on the GPU with Vulkan (including Intel Arc). It picks the vm
 ab-av1 does by default.
 
 ```sh
-ab-av1 crf-search -i vid.mkv --preset 8 --min-vmaf 95 --pix-format yuv420p --crossvmaf
+ab-av1 crf-search -i vid.mkv --preset 8 --min-vmaf 95 --crossvmaf
 ab-av1 vmaf --reference vid.mkv --distorted vid.av1.mkv --crossvmaf
 ```
 
 `crossvmaf` must be in `PATH`, see the [CrossVMAF releases](https://github.com/MapleMapleCat/CROSSVMAF/releases).
-CrossVMAF neither scales nor converts videos, so the encode must keep the input pixel format
-(`--pix-format`). CrossVMAF requires the reference & encode timestamps to match exactly, so samples are
-losslessly encoded at a constant frame rate instead of copied. `--crossvmaf` does not support images, `--vfilter`, `--reference-vfilter`, `--vmaf` args or `--vmaf-fps`.
+CrossVMAF neither scales nor converts videos & requires the reference & encode timestamps to match
+exactly, so samples are losslessly encoded at a constant frame rate in the encode's pixel format instead
+of copied. Full passes (when samples would cover most of the input) use the input as is, so need the encode
+to keep the input pixel format (`--pix-format`). `--crossvmaf` does not support images, `--vfilter`, `--reference-vfilter`, `--vmaf` args or `--vmaf-fps`.
 
 ### Limitations
 * `--vfilter` & `--reference-vfilter` are not supported (FFVship decodes the files itself),
