@@ -130,6 +130,7 @@ ab-av1 does by default.
 
 ```sh
 ab-av1 crf-search -i vid.mkv --preset 8 --min-vmaf 95 --pix-format yuv420p --crossvmaf
+ab-av1 vmaf --reference vid.mkv --distorted vid.av1.mkv --crossvmaf
 ```
 
 `crossvmaf` must be in `PATH`, see the [CrossVMAF releases](https://github.com/MapleMapleCat/CROSSVMAF/releases).

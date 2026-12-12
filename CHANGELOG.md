@@ -4,7 +4,7 @@
   - Add sample-encode `--ssimu2` arg which toggles use of SSIMULACRA2 instead of VMAF.
   - Add crf-search, auto-encode `--min-ssimu2` arg _(alternative to `--min-vmaf`)_.
   - Add `ssimu2` command for measuring SSIMULACRA2 score.
-* Add sample-encode, crf-search, auto-encode `--crossvmaf` arg to calculate VMAF using
+* Add sample-encode, crf-search, auto-encode, vmaf `--crossvmaf` arg to calculate VMAF using
   [CrossVMAF](https://github.com/MapleMapleCat/CROSSVMAF) (GPU accelerated) which must be installed.
 * Fix crf-search, auto-encode `--min-xpsnr --and-vmaf` searching using the VMAF score instead of XPSNR.
 

@@ -3,6 +3,7 @@ use crate::{
         PROGRESS_CHARS,
         args::{self, PixelFormat},
     },
+    crossvmaf::{self, CrossvmafOut},
     ffprobe,
     log::ProgressLogger,
     process::{CmdError, FfmpegOut},
@@ -43,6 +44,12 @@ pub struct Args {
 
     #[clap(flatten)]
     pub score: args::ScoreArgs,
+
+    /// Calculate VMAF with CrossVMAF (GPU accelerated) instead of ffmpeg,
+    /// see <https://github.com/MapleMapleCat/CROSSVMAF>.
+    /// Inputs must have matching resolutions, pixel formats & timestamps.
+    #[arg(long)]
+    pub crossvmaf: bool,
 }
 
 pub async fn vmaf(
@@ -51,8 +58,13 @@ pub async fn vmaf(
         distorted,
         vmaf,
         score,
+        crossvmaf,
     }: Args,
 ) -> anyhow::Result<()> {
+    if crossvmaf {
+        return crossvmaf_score(&reference, &distorted).await;
+    }
+
     let bar = ProgressBar::new(1).with_style(
         ProgressStyle::default_bar()
             .template("{spinner:.cyan.bold} {elapsed_precise:.bold} {wide_bar:.cyan/blue} ({msg}eta {eta})")?
@@ -97,6 +109,29 @@ pub async fn vmaf(
             Err(e) => return Err(e),
         };
     bar.finish();
+
+    println!("{}", vmaf_score.context("no vmaf score")?);
+    Ok(())
+}
+
+async fn crossvmaf_score(reference: &Path, distorted: &Path) -> anyhow::Result<()> {
+    crossvmaf::ensure_installed().await?;
+    let bar = ProgressBar::new_spinner().with_style(
+        ProgressStyle::default_spinner()
+            .template("{spinner:.cyan.bold} {elapsed_precise:.bold} {msg}")?,
+    );
+    bar.enable_steady_tick(Duration::from_millis(100));
+    bar.set_message("crossvmaf running");
+
+    let mut vmaf_score = None;
+    let mut out = pin!(crossvmaf::run(reference, distorted)?);
+    while let Some(next) = out.next().await {
+        match next {
+            CrossvmafOut::Done(score) => vmaf_score = Some(score),
+            CrossvmafOut::Err(e) => return Err(e.into()),
+        }
+    }
+    bar.finish_and_clear();
 
     println!("{}", vmaf_score.context("no vmaf score")?);
     Ok(())
