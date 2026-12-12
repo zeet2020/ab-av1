@@ -136,14 +136,16 @@ ab-av1 vmaf --reference vid.mkv --distorted vid.av1.mkv --crossvmaf
 `crossvmaf` must be in `PATH`, see the [CrossVMAF releases](https://github.com/MapleMapleCat/CROSSVMAF/releases).
 CrossVMAF neither scales nor converts videos & requires the reference & encode timestamps to match
 exactly, so samples are losslessly encoded at a constant frame rate in the encode's pixel format instead
-of copied. Full passes (when samples would cover most of the input) use the input as is, so need the encode
-to keep the input pixel format (`--pix-format`). `ab-av1 vmaf --crossvmaf` losslessly converts the reference
-to the distorted pixel format when they differ (a large temporary file for long videos), resolutions must match.
-`--crossvmaf` does not support images, `--vfilter`, `--reference-vfilter`, `--vmaf` args or `--vmaf-fps`.
+of copied. `--vfilter`/`--reference-vfilter` (e.g. downscaling 4K to 1080p with `--vfilter scale=1920:-2`)
+are applied to a lossless copy of the reference, so the encode is scored at its own resolution, like ffmpeg VMAF
+with `--vmaf-scale none`. `ab-av1 vmaf --crossvmaf` likewise makes a lossless reference with `--reference-vfilter`
+in the distorted pixel format when needed (a large temporary file for long videos); resolutions must then match.
+`--crossvmaf` does not support images, `--vmaf-scale` upscaling, `--vmaf` args or `--vmaf-fps`.
 
 ### Limitations
-* `--vfilter` & `--reference-vfilter` are not supported (FFVship decodes the files itself),
-  e.g. downscaled encodes cannot be scored. Images are also not supported.
+* FFVship decodes the files itself, so with `--vfilter`/`--reference-vfilter` (e.g. `--vfilter scale=1920:-2`
+  for a 4K to 1080p encode) a lossless copy of the reference is filtered instead. `ab-av1 ssimu2` accepts
+  `--reference-vfilter` for the same. Images are not supported.
 * Frames are compared by index, not timestamp, so dropped/duplicated frames misalign the comparison.
   A distorted resolution that differs from the reference is resized by FFVship.
 * The score is the arithmetic mean of frame scores, no percentile pooling.

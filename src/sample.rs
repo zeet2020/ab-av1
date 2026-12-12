@@ -6,6 +6,7 @@ use crate::{
 };
 use anyhow::Context;
 use std::{
+    hash::{DefaultHasher, Hash, Hasher},
     path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
@@ -18,6 +19,44 @@ pub struct Lossless {
     pub fps: f64,
     /// Convert to this pixel format, e.g. to match the encode.
     pub pix_fmt: Option<PixelFormat>,
+}
+
+/// Losslessly re-encode `input` with an optional `vfilter` & `pix_fmt`, keeping its timestamps.
+///
+/// For scorers that neither filter, scale nor convert, e.g. a reference downscaled the same
+/// way as the encode & in its pixel format. Written beside `beside` as a temporary file.
+pub async fn lossless_reference(
+    input: &Path,
+    beside: &Path,
+    vfilter: Option<&str>,
+    pix_fmt: Option<PixelFormat>,
+) -> anyhow::Result<PathBuf> {
+    let mut hasher = DefaultHasher::new();
+    (input, vfilter, pix_fmt.map(|p| p.as_str())).hash(&mut hasher);
+    let dest = beside.with_extension(format!("ref{:x}.mkv", hasher.finish() as u32));
+    if dest.exists() {
+        return Ok(dest);
+    }
+    temporary::add(&dest, TempKind::Keepable);
+
+    let mut cmd = Command::new("ffmpeg");
+    cmd.arg("-y")
+        .arg2("-i", input)
+        .arg2("-map", "0:v:0")
+        .arg2("-fps_mode", "passthrough")
+        .arg2_opt("-vf", vfilter)
+        .arg2("-c:v", "libx264")
+        .arg2("-preset", "ultrafast")
+        .arg2("-qp", "0")
+        .arg2_opt("-pix_fmt", pix_fmt.map(|p| p.as_str()));
+    let out = cmd
+        .arg(&dest)
+        .stdin(Stdio::null())
+        .output()
+        .await
+        .context("ffmpeg lossless reference")?;
+    ensure_success("ffmpeg lossless reference", &out)?;
+    Ok(dest)
 }
 
 /// Create a sample from `sample_start` + `frames`.

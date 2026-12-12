@@ -175,9 +175,8 @@ pub fn run(
         let input_pix_fmt = input_probe.pixel_format();
         let input_is_image = input_probe.is_image;
         let input_len = fs::metadata(&*input).await?.len();
-        if ssimu2 && (input_is_image || score.reference_vfilter.is_some() || args.vfilter.is_some()) {
-            // FFVship decodes inputs itself, so ffmpeg filters cannot be applied
-            Err(anyhow::anyhow!("--ssimu2 does not support images, --vfilter or --reference-vfilter"))?;
+        if ssimu2 && input_is_image {
+            Err(anyhow::anyhow!("--ssimu2 does not support images"))?;
         }
         if ssimu2 {
             // check before encoding samples
@@ -190,9 +189,8 @@ pub fn run(
         remove_arg(&mut enc_args.output_args, "-vsync");
 
         if crossvmaf {
-            // crossvmaf decodes inputs itself & neither scales nor converts them
-            if input_is_image || score.reference_vfilter.is_some() || args.vfilter.is_some() {
-                Err(anyhow::anyhow!("--crossvmaf does not support images, --vfilter or --reference-vfilter"))?;
+            if input_is_image {
+                Err(anyhow::anyhow!("--crossvmaf does not support images"))?;
             }
             if !vmaf.vmaf_args.is_empty() || vmaf.vmaf_fps.is_some() {
                 Err(anyhow::anyhow!("--crossvmaf does not support --vmaf args or --vmaf-fps"))?;
@@ -228,16 +226,17 @@ pub fn run(
         };
         let sample_duration_us = sample_duration.as_micros_u64();
 
-        // crossvmaf does not convert pixel formats, samples are converted but full passes use the input
-        if crossvmaf
-            && full_pass
-            && let (Some(enc), Some(input)) = (enc_args.pix_fmt, input_pix_fmt)
-            && enc != input
-        {
-            Err(anyhow::anyhow!(
-                "--crossvmaf full passes require the encode to keep the input pixel format, use --pix-format {input}"
-            ))?;
-        }
+        // FFVship & crossvmaf decode inputs themselves & neither filter nor convert them,
+        // so they score against a lossless reference filtered & converted like the encode
+        let external_ref_vfilter = score
+            .reference_vfilter
+            .as_deref()
+            .or(args.vfilter.as_deref())
+            .map(String::from);
+        // lossless crossvmaf samples are already converted, but full passes use the input
+        let external_ref_needed = (ssimu2 || crossvmaf)
+            && (external_ref_vfilter.is_some()
+                || crossvmaf && full_pass && enc_args.pix_fmt.is_some_and(|p| Some(p) != input_pix_fmt));
         // lossless constant frame rate samples in the encode's pixel format
         let lossless = crossvmaf.then_some(sample::Lossless {
             fps: input_fps,
@@ -409,6 +408,15 @@ pub fn run(
                             }
                         }
                     }
+                    let external_ref = match external_ref_needed {
+                        true => sample::lossless_reference(
+                            &sample,
+                            &encoded_sample,
+                            external_ref_vfilter.as_deref(),
+                            enc_args.pix_fmt,
+                        ).await?.into(),
+                        false => sample.clone(),
+                    };
                     if ssimu2 {
                         yield Update::Status(Status {
                             work: Work::Score(ScoreKind::Ssimu2),
@@ -418,7 +426,7 @@ pub fn run(
                             sample: sample_n,
                             samples,
                         });
-                        let ssimu2_out = ssimu2::run(&sample, &encoded_sample)?;
+                        let ssimu2_out = ssimu2::run(&external_ref, &encoded_sample)?;
                         let mut ssimu2_out = pin!(ssimu2_out);
                         let start = Instant::now();
                         let mut logger = ProgressLogger::new("ab_av1::ssimu2", start);
@@ -456,7 +464,7 @@ pub fn run(
                             sample: sample_n,
                             samples,
                         });
-                        let vmaf_out = crossvmaf::run(&sample, &encoded_sample)?;
+                        let vmaf_out = crossvmaf::run(&external_ref, &encoded_sample)?;
                         let mut vmaf_out = pin!(vmaf_out);
                         while let Some(next) = vmaf_out.next().await {
                             match next {

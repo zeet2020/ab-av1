@@ -1,5 +1,6 @@
 use crate::{
     command::PROGRESS_CHARS,
+    ffprobe, sample,
     ssimu2::{self, Ssimu2Out},
 };
 use anyhow::Context;
@@ -23,12 +24,19 @@ pub struct Args {
     /// Re-encoded/distorted video file.
     #[arg(long)]
     pub distorted: PathBuf,
+
+    /// Ffmpeg video filter applied to the reference before analysis, e.g. to match a
+    /// downscaled encode: --reference-vfilter scale=1920:-2.
+    /// The reference is losslessly re-encoded to a temporary file with this filter.
+    #[arg(long)]
+    pub reference_vfilter: Option<String>,
 }
 
 pub async fn ssimu2(
     Args {
         reference,
         distorted,
+        reference_vfilter,
     }: Args,
 ) -> anyhow::Result<()> {
     let bar = ProgressBar::new(1).with_style(
@@ -39,6 +47,16 @@ pub async fn ssimu2(
     bar.enable_steady_tick(Duration::from_millis(100));
     bar.set_message("ssimu2 running, ");
     ssimu2::ensure_installed().await?;
+
+    // FFVship cannot filter, so score against a lossless filtered reference
+    let reference = match reference_vfilter.as_deref() {
+        Some(vf) => {
+            bar.set_message("preparing lossless reference, ");
+            let pix_fmt = ffprobe::probe(&distorted).pixel_format();
+            sample::lossless_reference(&reference, &distorted, Some(vf), pix_fmt).await?
+        }
+        None => reference,
+    };
 
     let mut ssimu2_out = pin!(ssimu2::run(&reference, &distorted)?);
     let mut score = None;
