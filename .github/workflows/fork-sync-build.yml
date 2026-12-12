@@ -3,7 +3,8 @@ name: Fork sync & build
 # Fork only workflow (named so it never conflicts with upstream files).
 #
 # Merges upstream alexheretic/ab-av1 `main` into `ssimu2` when it merges cleanly & tests pass,
-# then `ssimu2` into `vml` (ssimu2 + --vml, Windows only as VideoMetricsLab-cli is),
+# then `ssimu2` into the extra branches `vml` (+ --vml) & `crossvmaf` (+ --crossvmaf),
+# each built as an extra Windows binary `ab-av1-<branch>.exe`,
 # then builds Linux & Windows binaries & publishes a dated `autobuild-YYYY-MM-DD-HH-MM` release
 # (no version numbers, like FFmpeg-Builds). The newest is always at
 # https://github.com/<repo>/releases/latest. Only the last 5 builds are kept.
@@ -19,7 +20,7 @@ on:
   - cron: '0 6 * * *'
   workflow_dispatch:
   push:
-    branches: [ ssimu2, vml ]
+    branches: [ ssimu2, vml, crossvmaf ]
 
 permissions:
   contents: write
@@ -37,7 +38,6 @@ jobs:
     outputs:
       build: ${{ steps.merge.outputs.build }}
       sha: ${{ steps.merge.outputs.sha }}
-      vml_sha: ${{ steps.vml.outputs.sha }}
       upstream: ${{ steps.merge.outputs.upstream }}
     steps:
     - run: rustup update stable
@@ -73,20 +73,19 @@ jobs:
       run: cargo test --locked
     - if: steps.merge.outputs.merged == 'true'
       run: git push origin HEAD:ssimu2
-    - id: vml
-      if: steps.merge.outputs.build == 'true'
+    - if: steps.merge.outputs.build == 'true'
       run: |
-        git fetch origin vml
-        git checkout -B vml origin/vml
-        if git merge --no-edit ${{ steps.merge.outputs.sha }}; then
+        for branch in vml crossvmaf; do
+          git fetch origin $branch
+          git checkout -B $branch origin/$branch
+          if ! git merge --no-edit ${{ steps.merge.outputs.sha }}; then
+            git merge --abort
+            echo "::error::ssimu2 conflicts with $branch, merge manually"
+            exit 1
+          fi
           cargo test --locked
-          git push origin HEAD:vml
-        else
-          git merge --abort
-          echo "::error::ssimu2 conflicts with vml, merge manually"
-          exit 1
-        fi
-        echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          git push origin HEAD:$branch
+        done
 
   linux-bin:
     needs: sync
@@ -121,25 +120,28 @@ jobs:
         name: win-bin
         path: target/release/ab-av1.exe
 
-  win-vml-bin:
+  win-extra-bin:
     needs: sync
     if: needs.sync.outputs.build == 'true'
+    strategy:
+      matrix:
+        branch: [ vml, crossvmaf ]
     runs-on: windows-latest
     steps:
     - run: rustup update stable
     - uses: actions/checkout@v6
       with:
-        ref: ${{ needs.sync.outputs.vml_sha }}
+        ref: ${{ matrix.branch }}
     - run: cargo build --release --locked
-    - run: mv target/release/ab-av1.exe ab-av1-vml.exe
+    - run: mv target/release/ab-av1.exe ab-av1-${{ matrix.branch }}.exe
     - uses: actions/upload-artifact@v7
       with:
         retention-days: 1
-        name: win-vml-bin
-        path: ab-av1-vml.exe
+        name: win-${{ matrix.branch }}-bin
+        path: ab-av1-${{ matrix.branch }}.exe
 
   release:
-    needs: [sync, linux-bin, win-bin, win-vml-bin]
+    needs: [sync, linux-bin, win-bin, win-extra-bin]
     runs-on: ubuntu-latest
     steps:
     - uses: actions/download-artifact@v8
@@ -148,7 +150,6 @@ jobs:
         path: dist
     - env:
         SHA: ${{ needs.sync.outputs.sha }}
-        VML_SHA: ${{ needs.sync.outputs.vml_sha }}
         UPSTREAM: ${{ needs.sync.outputs.upstream }}
       run: |
         set -e
@@ -160,7 +161,9 @@ jobs:
 
         SSIMULACRA2 scoring requires FFVship in PATH, see README.
 
-        \`ab-av1-vml.exe\` (Windows) also has \`--vml\`: VMAF & SSIMULACRA2 scoring with VideoMetricsLab-cli in PATH, built from [\`${VML_SHA:0:7}\`](https://github.com/$GH_REPO/commit/$VML_SHA)." \
+        Extra Windows builds, also merging this build:
+        * \`ab-av1-vml.exe\`: + \`--vml\`, VMAF & SSIMULACRA2 scoring with VideoMetricsLab-cli in PATH ([vml](https://github.com/$GH_REPO/tree/vml) branch).
+        * \`ab-av1-crossvmaf.exe\`: + \`--crossvmaf\`, VMAF scoring with crossvmaf in PATH ([crossvmaf](https://github.com/$GH_REPO/tree/crossvmaf) branch)." \
           dist/*
 
         # keep the 5 newest builds
