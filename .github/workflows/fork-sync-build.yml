@@ -3,8 +3,8 @@ name: Fork sync & build
 # Fork only workflow (named so it never conflicts with upstream files).
 #
 # Merges upstream alexheretic/ab-av1 `main` into `ssimu2` when it merges cleanly & tests pass,
-# then `ssimu2` into the extra branches `vml` (+ --vml) & `crossvmaf` (+ --crossvmaf),
-# each built as an extra Windows binary `ab-av1-<branch>.exe`,
+# then `ssimu2` into the extra branch `vml` (+ --vml), built as an extra Windows binary
+# `ab-av1-vml.exe`,
 # then builds Linux & Windows binaries & publishes a dated `autobuild-YYYY-MM-DD-HH-MM` release
 # (no version numbers, like FFmpeg-Builds). The newest is always at
 # https://github.com/<repo>/releases/latest. Only the last 5 builds are kept.
@@ -20,7 +20,7 @@ on:
   - cron: '0 6 * * *'
   workflow_dispatch:
   push:
-    branches: [ ssimu2, vml, crossvmaf ]
+    branches: [ ssimu2, vml ]
 
 permissions:
   contents: write
@@ -75,7 +75,7 @@ jobs:
       run: git push origin HEAD:ssimu2
     - if: steps.merge.outputs.build == 'true'
       run: |
-        for branch in vml crossvmaf; do
+        for branch in vml; do
           git fetch origin $branch
           git checkout -B $branch origin/$branch
           if ! git merge --no-edit ${{ steps.merge.outputs.sha }}; then
@@ -125,7 +125,7 @@ jobs:
     if: needs.sync.outputs.build == 'true'
     strategy:
       matrix:
-        branch: [ vml, crossvmaf ]
+        branch: [ vml ]
     runs-on: windows-latest
     steps:
     - run: rustup update stable
@@ -156,14 +156,12 @@ jobs:
         TAG="autobuild-$(date -u +'%Y-%m-%d-%H-%M')"
         (cd dist && sha256sum * > checksums.sha256)
         gh release create "$TAG" --target "$SHA" \
-          --title "Auto-Build $(date -u +'%Y-%m-%d %H:%M') (ab-av1 + SSIMULACRA2)" \
+          --title "Auto-Build $(date -u +'%Y-%m-%d %H:%M') (ab-av1 + SSIMULACRA2 + CrossVMAF)" \
           --notes "Upstream ab-av1 [\`${UPSTREAM:0:7}\`](https://github.com/alexheretic/ab-av1/commit/$UPSTREAM) + ssimu2 patch, built from [\`${SHA:0:7}\`](https://github.com/$GH_REPO/commit/$SHA).
 
-        SSIMULACRA2 scoring requires FFVship in PATH, see README.
+        SSIMULACRA2 scoring requires FFVship in PATH, \`--crossvmaf\` VMAF scoring requires crossvmaf in PATH, see README.
 
-        Extra Windows builds, also merging this build:
-        * \`ab-av1-vml.exe\`: + \`--vml\`, VMAF & SSIMULACRA2 scoring with VideoMetricsLab-cli in PATH ([vml](https://github.com/$GH_REPO/tree/vml) branch).
-        * \`ab-av1-crossvmaf.exe\`: + \`--crossvmaf\`, VMAF scoring with crossvmaf in PATH ([crossvmaf](https://github.com/$GH_REPO/tree/crossvmaf) branch)." \
+        \`ab-av1-vml.exe\` (Windows, experimental): this build + \`--vml\`, VMAF & SSIMULACRA2 scoring with VideoMetricsLab-cli in PATH ([vml](https://github.com/$GH_REPO/tree/vml) branch)." \
           dist/*
 
         # keep the 5 newest builds
