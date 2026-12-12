@@ -252,6 +252,7 @@ pub fn run(
                         sample_duration,
                         duration,
                         input_fps,
+                        crossvmaf,
                         sample_temp.clone(),
                     )
                     .await;
@@ -612,6 +613,7 @@ pub fn run(
 }
 
 /// Copy a sample from the input to the temp_dir (or input dir).
+#[allow(clippy::too_many_arguments)]
 async fn sample(
     input: Arc<PathBuf>,
     sample_idx: u64,
@@ -619,6 +621,7 @@ async fn sample(
     sample_duration: Duration,
     duration: Duration,
     fps: f64,
+    lossless_cfr: bool,
     temp_dir: Option<PathBuf>,
 ) -> anyhow::Result<(Arc<PathBuf>, u64)> {
     let sample_n = sample_idx + 1;
@@ -631,13 +634,36 @@ async fn sample(
     let sample_frames = ((sample_duration.as_secs_f64() * fps).round() as u32).max(1);
     let floor_to_sec = sample_duration >= Duration::from_secs(2);
 
-    let sample = sample::copy(&input, sample_start, floor_to_sec, sample_frames, temp_dir).await?;
+    let sample = sample::copy(
+        &input,
+        sample_start,
+        floor_to_sec,
+        sample_frames,
+        None,
+        temp_dir.clone(),
+    )
+    .await?;
     let sample_size = fs::metadata(&sample).await?.len();
     ensure!(
         // ffmpeg copy may fail successfully and give us a small/empty output
         sample_size > 1024,
         "ffmpeg copy failed: encoded sample too small"
     );
+    // encode & score the lossless sample, but keep the copy's size for predictions
+    let sample = match lossless_cfr {
+        true => {
+            sample::copy(
+                &input,
+                sample_start,
+                floor_to_sec,
+                sample_frames,
+                Some(fps),
+                temp_dir,
+            )
+            .await?
+        }
+        false => sample,
+    };
     Ok((sample.into(), sample_size))
 }
 
