@@ -123,6 +123,19 @@ ab-av1 crf-search -i vid.mkv --preset 8 --min-ssimu2 80 --and-vmaf
   FFVship --list-gpu
   ```
 
+## CrossVMAF
+`--crossvmaf` calculates VMAF with [CrossVMAF](https://github.com/MapleMapleCat/CROSSVMAF)
+instead of ffmpeg, on the GPU with Vulkan (including Intel Arc). It picks the vmaf v1.0.16 model as
+ab-av1 does by default.
+
+```sh
+ab-av1 crf-search -i vid.mkv --preset 8 --min-vmaf 95 --pix-format yuv420p --crossvmaf
+```
+
+`crossvmaf` must be in `PATH`, see the [CrossVMAF releases](https://github.com/MapleMapleCat/CROSSVMAF/releases).
+CrossVMAF neither scales nor converts videos, so the encode must keep the input pixel format
+(`--pix-format`). `--crossvmaf` does not support images, `--vfilter`, `--reference-vfilter`, `--vmaf` args or `--vmaf-fps`.
+
 ### Limitations
 * `--vfilter` & `--reference-vfilter` are not supported (FFVship decodes the files itself),
   e.g. downscaled encodes cannot be scored. Images are also not supported.

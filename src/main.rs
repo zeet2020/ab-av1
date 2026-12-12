@@ -1,5 +1,6 @@
 mod command;
 mod console_ext;
+mod crossvmaf;
 mod ffmpeg;
 mod ffprobe;
 mod float;

@@ -72,6 +72,11 @@ pub struct SearchArgs {
     #[arg(long, group = "min_score")]
     pub min_ssimu2: Option<f32>,
 
+    /// Calculate VMAF with CrossVMAF (GPU accelerated) instead of ffmpeg,
+    /// see <https://github.com/MapleMapleCat/CROSSVMAF>.
+    #[arg(long)]
+    pub crossvmaf: bool,
+
     /// Maximum desired encoded size percentage of the input size.
     #[arg(long, default_value_t = 80.0)]
     pub max_encoded_percent: f32,
@@ -275,6 +280,7 @@ pub fn run(
         min_vmaf,
         min_xpsnr,
         min_ssimu2,
+        crossvmaf,
         max_encoded_percent,
         min_crf,
         max_crf,
@@ -335,6 +341,7 @@ pub fn run(
             xpsnr: min_xpsnr.is_some(),
             xpsnr_opts: xpsnr,
             ssimu2: min_ssimu2.is_some(),
+            crossvmaf,
         };
 
         let mut crf_attempts = Vec::new();

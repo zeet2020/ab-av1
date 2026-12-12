@@ -6,6 +6,7 @@ use crate::{
         args::{self, PixelFormat},
     },
     console_ext::style,
+    crossvmaf::{self, CrossvmafOut},
     ffmpeg::{self, FfmpegEncodeArgs, remove_arg},
     ffprobe::{self, Ffprobe},
     log::ProgressLogger,
@@ -86,6 +87,11 @@ pub struct Args {
     /// Requires FFVship (GPU accelerated), see <https://codeberg.org/Line-fr/Vship>.
     #[arg(long, conflicts_with = "xpsnr")]
     pub ssimu2: bool,
+
+    /// Calculate VMAF with CrossVMAF (GPU accelerated) instead of ffmpeg,
+    /// see <https://github.com/MapleMapleCat/CROSSVMAF>.
+    #[arg(long)]
+    pub crossvmaf: bool,
 }
 
 pub async fn sample_encode(mut args: Args) -> anyhow::Result<()> {
@@ -160,6 +166,7 @@ pub fn run(
         xpsnr,
         xpsnr_opts,
         ssimu2,
+        crossvmaf,
     }: Args,
     input_probe: Arc<Ffprobe>,
 ) -> impl Stream<Item = anyhow::Result<Update>> {
@@ -181,6 +188,25 @@ pub fn run(
         // ignore user -fps_mode for sample encoding, as we always use passthrough
         remove_arg(&mut enc_args.output_args, "-fps_mode");
         remove_arg(&mut enc_args.output_args, "-vsync");
+
+        if crossvmaf {
+            // crossvmaf decodes inputs itself & neither scales nor converts them
+            if input_is_image || score.reference_vfilter.is_some() || args.vfilter.is_some() {
+                Err(anyhow::anyhow!("--crossvmaf does not support images, --vfilter or --reference-vfilter"))?;
+            }
+            if !vmaf.vmaf_args.is_empty() || vmaf.vmaf_fps.is_some() {
+                Err(anyhow::anyhow!("--crossvmaf does not support --vmaf args or --vmaf-fps"))?;
+            }
+            if let (Some(enc), Some(input)) = (enc_args.pix_fmt, input_pix_fmt)
+                && enc != input
+            {
+                Err(anyhow::anyhow!(
+                    "--crossvmaf requires the encode to keep the input pixel format, use --pix-format {input}"
+                ))?;
+            }
+            // check before encoding samples
+            crossvmaf::ensure_installed().await?;
+        }
 
         let duration = input_probe.duration.clone()?;
         let input_fps = input_probe.fps.clone()?;
@@ -264,8 +290,9 @@ pub fn run(
                 input_len,
                 full_pass,
                 &enc_args,
-                // Note: `1`: Invalidates older caches for hfr model selection
-                (&score, &vmaf, &xpsnr, &ssimu2, 1u8),
+                // Note: `1`: Invalidates older caches for hfr model selection.
+                // `3`: --crossvmaf scores, kept apart from ffmpeg scores.
+                (&score, &vmaf, &xpsnr, &ssimu2, if crossvmaf { 3u8 } else { 1u8 }),
             )
             .await
             {
@@ -410,7 +437,25 @@ pub fn run(
                             }
                         }
                     }
-                    if do_vmaf {
+                    if do_vmaf && crossvmaf {
+                        yield Update::Status(Status {
+                            work: Work::Score(ScoreKind::Vmaf),
+                            fps: 0.0,
+                            progress: (sample_idx as f32 + if alt_score { 0.75 } else { 0.5 }) / samples as f32,
+                            full_pass,
+                            sample: sample_n,
+                            samples,
+                        });
+                        let vmaf_out = crossvmaf::run(&sample, &encoded_sample)?;
+                        let mut vmaf_out = pin!(vmaf_out);
+                        while let Some(next) = vmaf_out.next().await {
+                            match next {
+                                CrossvmafOut::Done(score) => result.vmaf_score = Some(score),
+                                CrossvmafOut::Err(e) => Err(e)?,
+                            }
+                        }
+                    }
+                    if do_vmaf && !crossvmaf {
                         let init_progress = match alt_score {
                             false => (sample_idx as f32 + 0.5) / samples as f32,
                             true => (sample_idx as f32 + 0.75) / samples as f32,
