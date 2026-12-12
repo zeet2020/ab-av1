@@ -112,7 +112,10 @@ pub fn run(
     {
         cmd.arg2(*opt, model).arg2("--vmaf-on", "gpu");
     }
-    cmd.arg2("--align", "off")
+    cmd
+        // more at once is only faster on very powerful GPUs & needs much more GPU memory
+        .arg2("--more-gpu-at-once", "off")
+        .arg2("--align", "off")
         .arg2("--black-bars", "none")
         .arg2("--scale-to", "reference")
         .arg("--no-save")
