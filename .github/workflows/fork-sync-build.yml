@@ -3,8 +3,6 @@ name: Fork sync & build
 # Fork only workflow (named so it never conflicts with upstream files).
 #
 # Merges upstream alexheretic/ab-av1 `main` into `ssimu2` when it merges cleanly & tests pass,
-# then `ssimu2` into the extra branch `vml` (+ --vml), built as an extra Windows binary
-# `ab-av1-vml.exe`,
 # then builds Linux & Windows binaries & publishes a dated `autobuild-YYYY-MM-DD-HH-MM` release
 # (no version numbers, like FFmpeg-Builds). The newest is always at
 # https://github.com/<repo>/releases/latest. Only the last 5 builds are kept.
@@ -20,7 +18,7 @@ on:
   - cron: '0 6 * * *'
   workflow_dispatch:
   push:
-    branches: [ ssimu2, vml ]
+    branches: [ ssimu2 ]
 
 permissions:
   contents: write
@@ -73,19 +71,6 @@ jobs:
       run: cargo test --locked
     - if: steps.merge.outputs.merged == 'true'
       run: git push origin HEAD:ssimu2
-    - if: steps.merge.outputs.build == 'true'
-      run: |
-        for branch in vml; do
-          git fetch origin $branch
-          git checkout -B $branch origin/$branch
-          if ! git merge --no-edit ${{ steps.merge.outputs.sha }}; then
-            git merge --abort
-            echo "::error::ssimu2 conflicts with $branch, merge manually"
-            exit 1
-          fi
-          cargo test --locked
-          git push origin HEAD:$branch
-        done
 
   linux-bin:
     needs: sync
@@ -120,28 +105,8 @@ jobs:
         name: win-bin
         path: target/release/ab-av1.exe
 
-  win-extra-bin:
-    needs: sync
-    if: needs.sync.outputs.build == 'true'
-    strategy:
-      matrix:
-        branch: [ vml ]
-    runs-on: windows-latest
-    steps:
-    - run: rustup update stable
-    - uses: actions/checkout@v6
-      with:
-        ref: ${{ matrix.branch }}
-    - run: cargo build --release --locked
-    - run: mv target/release/ab-av1.exe ab-av1-${{ matrix.branch }}.exe
-    - uses: actions/upload-artifact@v7
-      with:
-        retention-days: 1
-        name: win-${{ matrix.branch }}-bin
-        path: ab-av1-${{ matrix.branch }}.exe
-
   release:
-    needs: [sync, linux-bin, win-bin, win-extra-bin]
+    needs: [sync, linux-bin, win-bin]
     runs-on: ubuntu-latest
     steps:
     - uses: actions/download-artifact@v8
@@ -159,9 +124,7 @@ jobs:
           --title "Auto-Build $(date -u +'%Y-%m-%d %H:%M') (ab-av1 + SSIMULACRA2 + CrossVMAF)" \
           --notes "Upstream ab-av1 [\`${UPSTREAM:0:7}\`](https://github.com/alexheretic/ab-av1/commit/$UPSTREAM) + ssimu2 patch, built from [\`${SHA:0:7}\`](https://github.com/$GH_REPO/commit/$SHA).
 
-        SSIMULACRA2 scoring requires FFVship in PATH, \`--crossvmaf\` VMAF scoring requires crossvmaf in PATH, see README.
-
-        \`ab-av1-vml.exe\` (Windows, experimental): this build + \`--vml\`, VMAF & SSIMULACRA2 scoring with VideoMetricsLab-cli in PATH ([vml](https://github.com/$GH_REPO/tree/vml) branch)." \
+        SSIMULACRA2 scoring requires FFVship in PATH, \`--crossvmaf\` VMAF scoring requires crossvmaf in PATH, see README." \
           dist/*
 
         # keep the 5 newest builds
