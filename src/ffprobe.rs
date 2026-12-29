@@ -20,7 +20,7 @@ pub struct Ffprobe {
 impl Ffprobe {
     pub fn pixel_format(&self) -> Option<PixelFormat> {
         let pf = self.pix_fmt.as_deref()?;
-        PixelFormat::try_from(pf).ok()
+        pf.parse().ok()
     }
 
     pub fn nframes(&self) -> Result<u64, ProbeError> {
