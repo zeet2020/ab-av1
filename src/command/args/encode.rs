@@ -547,10 +547,10 @@ impl fmt::Display for PixelFormat {
     }
 }
 
-impl TryFrom<&str> for PixelFormat {
-    type Error = ();
+impl std::str::FromStr for PixelFormat {
+    type Err = ();
 
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value {
             "yuv420p10le" => Ok(Self::Yuv420p10le),
             "yuv422p10le" => Ok(Self::Yuv422p10le),
